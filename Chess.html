@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Neon Chess – 2 Player & vs Computer</title>
+<style>
+  body {
+    font-family: Arial, sans-serif;
+    background: #111;
+    color: #eee;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin: 0;
+    padding: 20px;
+  }
+  h1 {
+    margin: 10px 0;
+    color: #39ff14;
+    text-shadow: 0 0 10px #39ff14;
+  }
+  #controls {
+    margin-bottom: 10px;
+  }
+  #controls select, #controls button {
+    padding: 5px 10px;
+    margin: 0 5px;
+  }
+  #status {
+    margin: 10px 0;
+    min-height: 20px;
+  }
+  #board {
+    border: 4px solid #39ff14;
+    border-radius: 4px;
+    box-shadow: 0 0 15px #39ff14;
+  }
+  table {
+    border-collapse: collapse;
+  }
+  td {
+    width: 60px;
+    height: 60px;
+    text-align: center;
+    vertical-align: middle;
+    font-size: 40px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .light {
+    background: #d9c7a3;
+  }
+  .dark {
+    background: #8b5e3c;
+  }
+  .selected {
+    outline: 3px solid #ff0;
+  }
+  .highlight {
+    box-shadow: inset 0 0 0 3px rgba(0,255,0,0.7);
+  }
+  #info {
+    margin-top: 10px;
+    font-size: 14px;
+    color: #ccc;
+    max-width: 600px;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<h1>Neon Chess</h1>
+
+<div id="controls">
+  <label for="mode">Mode:</label>
+  <select id="mode">
+    <option value="pvp">Player vs Player</option>
+    <option value="ai">Player vs Computer</option>
+  </select>
+  <label for="side">You play:</label>
+  <select id="side">
+    <option value="w">White</option>
+    <option value="b">Black</option>
+  </select>
+  <button id="newGame">New Game</button>
+</div>
+
+<div id="status"></div>
+
+<div id="board"></div>
+
+<div id="info">
+  Simple implementation: full basic movement rules, check detection, simple random-move AI.<br>
+  No castling, en passant, or draw rules. Pawns auto-promote to queen.
+</div>
+
+<script>
+/* Chess engine + UI */
+
+const boardEl = document.getElementById('board');
+const statusEl = document.getElementById('status');
+const modeEl = document.getElementById('mode');
+const sideEl = document.getElementById('side');
+const newGameBtn = document.getElementById('newGame');
+
+let board = [];
+let turn = 'w';
+let selectedSquare = null;
+let legalMovesFromSelected = [];
+let gameOver = false;
+
+function initialBoard() {
+  return [
+    ['r','n','b','q','k','b','n','r'],
+    ['p','p','p','p','p','p','p','p'],
+    ['','','','','','','',''],
+    ['','','','','','','',''],
+    ['','','','','','','',''],
+    ['','','','','','','',''],
+    ['P','P','P','P','P','P','P','P'],
+    ['R','N','B','Q','K','B','N','R']
+  ];
+}
+
+function isWhite(piece) { return piece && piece === piece.toUpperCase(); }
+function isBlack(piece) { return piece && piece === piece.toLowerCase(); }
+function pieceColor(piece) { return piece ? (isWhite(piece) ? 'w' : 'b') : null; }
+function inBounds(r,c) { return r>=0 && r<8 && c>=0 && c<8; }
+function cloneBoard(b) { return b.map(r => r.slice()); }
+
+function renderBoard() {
+  boardEl.innerHTML = '';
+  const table = document.createElement('table');
+  for (let r=0;r<8;r++) {
+    const tr = document.createElement('tr');
+    for (let c=0;c<8;c++) {
+      const td = document.createElement('td');
+      td.className = (r+c)%2===0 ? 'light' : 'dark';
+      td.dataset.r = r;
+      td.dataset.c = c;
+      td.innerHTML = pieceToChar(board[r][c]);
+
+      if (selectedSquare && selectedSquare.r===r && selectedSquare.c===c)
+        td.classList.add('selected');
+
+      if (legalMovesFromSelected.some(m => m.to.r===r && m.to.c===c))
+        td.classList.add('highlight');
+
+      td.onclick = onSquareClick;
+      tr.appendChild(td);
+    }
+    table.appendChild(tr);
+  }
+  boardEl.appendChild(table);
+}
+
+function pieceToChar(p) {
+  if (!p) return '';
+  const neon = '#39ff14';
+  const map = {
+    'P':'♙','N':'♘','B':'♗','R':'♖','Q':'♕','K':'♔',
+    'p':`<span style="color:${neon};text-shadow:0 0 8px ${neon};">♟</span>`,
+    'n':`<span style="color:${neon};text-shadow:0 0 8px ${neon};">♞</span>`,
+    'b':`<span style="color:${neon};text-shadow:0 0 8px ${neon};">♝</span>`,
+    'r':`<span style="color:${neon};text-shadow:0 0 8px ${neon};">♜</span>`,
+    'q':`<span style="color:${neon};text-shadow:0 0 8px ${neon};">♛</span>`,
+    'k':`<span style="color:${neon};text-shadow:0 0 8px ${neon};">♚</span>`
+  };
+  return map[p] || '';
+}
+
+function onSquareClick(e) {
+  if (gameOver) return;
+  const r = +e.currentTarget.dataset.r;
+  const c = +e.currentTarget.dataset.c;
+
+  const mode = modeEl.value;
+  const humanSide = sideEl.value;
+  if (mode==='ai' && turn!==humanSide) return;
+
+  const piece = board[r][c];
+  const color = pieceColor(piece);
+
+  if (!selectedSquare) {
+    if (piece && color===turn) {
+      selectedSquare = {r,c};
+      legalMovesFromSelected = generateLegalMovesForSquare(board, turn, r, c);
+    }
+  } else {
+    const move = legalMovesFromSelected.find(m => m.to.r===r && m.to.c===c);
+    if (move) {
+      makeMove(move);
+      selectedSquare = null;
+      legalMovesFromSelected = [];
+      nextTurn();
+    } else {
+      selectedSquare = null;
+      legalMovesFromSelected = [];
+    }
+  }
+  renderBoard();
+}
+
+function makeMove(move) {
+  const b = board;
+  const piece = b[move.from.r][move.from.c];
+  b[move.from.r][move.from.c] = '';
+  if (piece==='P' && move.to.r===0) b[move.to.r][move.to.c] = 'Q';
+  else if (piece==='p' && move.to.r===7) b[move.to.r][move.to.c] = 'q';
+  else b[move.to.r][move.to.c] = piece;
+}
+
+function nextTurn() {
+  turn = turn==='w' ? 'b' : 'w';
+  updateStatus();
+  const moves = generateAllLegalMoves(board, turn);
+  if (moves.length===0) {
+    statusEl.textContent = isInCheck(board, turn)
+      ? `${turn==='w'?'White':'Black'} is checkmated.`
+      : 'Stalemate.';
+    gameOver = true;
+    return;
+  }
+  if (modeEl.value==='ai' && turn!==sideEl.value)
+    setTimeout(aiMove, 300);
+}
+
+function updateStatus() {
+  if (gameOver) return;
+  statusEl.textContent = `${turn==='w'?'White':'Black'} to move`;
+}
+
+function aiMove() {
+  if (gameOver) return;
+  const moves = generateAllLegalMoves(board, turn);
+  const move = moves[Math.floor(Math.random()*moves.length)];
+  makeMove(move);
+  renderBoard();
+  nextTurn();
+}
+
+/* Move generation (same as before) */
+
+function generateAllPseudoMoves(b, side) {
+  const moves=[];
+  for (let r=0;r<8;r++)
+    for (let c=0;c<8;c++)
+      if (pieceColor(b[r][c])===side)
+        moves.push(...generatePseudoMovesForPiece(b,r,c,b[r][c]));
+  return moves;
+}
+
+function generatePseudoMovesForPiece(b,r,c,p) {
+  const moves=[];
+  const side = pieceColor(p);
+  const dir = side==='w' ? -1 : 1;
+
+  const add = (rr,cc)=>{
+    if (!inBounds(rr,cc)) return;
+    const t=b[rr][cc];
+    if (!t || pieceColor(t)!==side)
+      moves.push({from:{r,c},to:{r:rr,c:cc}});
+  };
+
+  switch(p.toLowerCase()){
+    case 'p':
+      if (inBounds(r+dir,c) && !b[r+dir][c]) {
+        moves.push({from:{r,c},to:{r:r+dir,c}});
+        const start = side==='w'?6:1;
+        if (r===start && !b[r+2*dir][c])
+          moves.push({from:{r,c},to:{r:r+2*dir,c}});
+      }
+      for (let dc of [-1,1]) {
+        const rr=r+dir, cc=c+dc;
+        if (inBounds(rr,cc) && b[rr][cc] && pieceColor(b[rr][cc])!==side)
+          moves.push({from:{r,c},to:{r:rr,c:cc}});
+      }
+      break;
+    case 'n':
+      for (let [dr,dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]])
+        add(r+dr,c+dc);
+      break;
+    case 'b':
+      moves.push(...slide(b,r,c,side,[[1,1],[1,-1],[-1,1],[-1,-1]]));
+      break;
+    case 'r':
+      moves.push(...slide(b,r,c,side,[[1,0],[-1,0],[0,1],[0,-1]]));
+      break;
+    case 'q':
+      moves.push(...slide(b,r,c,side,[[1,1],[1,-1],[-1,1],[-1,-1],[1,0],[-1,0],[0,1],[0,-1]]));
+      break;
+    case 'k':
+      for (let dr=-1;dr<=1;dr++)
+        for (let dc=-1;dc<=1;dc++)
+          if (dr||dc) add(r+dr,c+dc);
+      break;
+  }
+  return moves;
+}
+
+function slide(b,r,c,side,dirs){
+  const moves=[];
+  for (let [dr,dc] of dirs){
+    let rr=r+dr, cc=c+dc;
+    while(inBounds(rr,cc)){
+      const t=b[rr][cc];
+      if (!t) moves.push({from:{r,c},to:{r:rr,c:cc}});
+      else {
+        if (pieceColor(t)!==side)
+          moves.push({from:{r,c},to:{r:rr,c:cc}});
+        break;
+      }
+      rr+=dr; cc+=dc;
+    }
+  }
+  return moves;
+}
+
+function generateAllLegalMoves(b,side){
+  return generateAllPseudoMoves(b,side).filter(m=>{
+    const b2=cloneBoard(b);
+    const p=b2[m.from.r][m.from.c];
+    b2[m.from.r][m.from.c]='';
+    b2[m.to.r][m.to.c]=p;
+    return !isInCheck(b2,side);
+  });
+}
+
+function generateLegalMovesForSquare(b,side,r,c){
+  return generatePseudoMovesForPiece(b,r,c,b[r][c]).filter(m=>{
+    const b2=cloneBoard(b);
+    const p=b2[m.from.r][m.from.c];
+    b2[m.from.r][m.from.c]='';
+    b2[m.to.r][m.to.c]=p;
+    return !isInCheck(b2,side);
+  });
+}
+
+function findKing(b,side){
+  const k=side==='w'?'K':'k';
+  for (let r=0;r<8;r++)
+    for (let c=0;c<8;c++)
+      if (b[r][c]===k) return {r,c};
+  return null;
+}
+
+function isInCheck(b,side){
+  const k=findKing(b,side);
+  const enemy=side==='w'?'b':'w';
+  return generateAllPseudoMoves(b,enemy).some(m=>m.to.r===k.r && m.to.c===k.c);
+}
+
+function newGame(){
+  board=initialBoard();
+  turn='w';
+  selectedSquare=null;
+  legalMovesFromSelected=[];
+  gameOver=false;
+  renderBoard();
+  updateStatus();
+  if (modeEl.value==='ai' && sideEl.value==='b')
+    setTimeout(aiMove,300);
+}
+
+newGameBtn.onclick=newGame;
+newGame();
+</script>
+</body>
+</html>
